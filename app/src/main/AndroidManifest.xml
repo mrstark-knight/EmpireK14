@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:label="2K14 Porter" android:largeHeap="true" android:theme="@android:style/Theme.DeviceDefault.Light">
-        <activity android:name="com.port2k14.MainActivity" android:exported="true">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application android:label="EmpireK14" android:icon="@drawable/ic_launcher" android:largeHeap="true" android:usesCleartextTraffic="true" android:theme="@style/AppTheme">
+        <activity android:name="com.empirek14.MainActivity" android:exported="true" android:hardwareAccelerated="true"
+                  android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|density" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
     </application>

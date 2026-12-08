@@ -37,16 +37,34 @@ def dxt_slice(dds,max_dim,keep_mips=True):
     raise ValueError('texture smaller than expected')
 
 # ---------------------------------------------------------------- encoders (Pillow, with a numpy fallback)
-def _bc1_np(rgb):
+def _bc1_np(rgb, alpha=None):
+    """BC1 encoder. With `alpha`, texels below 128 become transparent (3-colour mode, index 3) - the 1-bit alpha the game's hair cards use."""
     h,w,_=rgb.shape; bw,bh=w//4,h//4
     blk=rgb[:bh*4,:bw*4].reshape(bh,4,bw,4,3).transpose(0,2,1,3,4).reshape(-1,16,3).astype(np.float32)
-    mx=blk.max(1); mn=blk.min(1); inset=(mx-mn)/16.0; mx=mx-inset; mn=mn+inset
+    if alpha is not None: op=(alpha[:bh*4,:bw*4].reshape(bh,4,bw,4).transpose(0,2,1,3).reshape(-1,16)>=128)
+    else: op=np.ones(blk.shape[:2],bool)
+    anyt=~op.all(1); allt=~op.any(1)
+    mx=np.where(op[:,:,None],blk,-1.0).max(1); mn=np.where(op[:,:,None],blk,999.0).min(1); mx[allt]=0; mn[allt]=0
+    inset=(mx-mn)/16.0; mx=mx-inset; mn=mn+inset
     def q565(c): c=np.clip(np.rint(c),0,255); return ((c[:,0].astype(np.uint16)>>3)<<11)|((c[:,1].astype(np.uint16)>>2)<<5)|(c[:,2].astype(np.uint16)>>3)
-    c0=q565(mx); c1=q565(mn); swap=c0<c1; c0,c1=np.where(swap,c1,c0),np.where(swap,c0,c1)
     def dq(c): return np.stack([((c>>11)&31)*255/31.0,((c>>5)&63)*255/63.0,(c&31)*255/31.0],1)
-    p0,p1=dq(c0),dq(c1); pal=np.stack([p0,p1,(2*p0+p1)/3,(p0+2*p1)/3],1)             # (n,4,3)
-    d=((blk[:,:,None,:]-pal[:,None,:,:])**2).sum(3); idx=d.argmin(2).astype(np.uint32)   # (n,16)
-    same=(c0==c1); idx[same]=0
+    def assign(c0, c1):
+        swap=np.where(anyt,c0>c1,c0<c1); c0,c1=np.where(swap,c1,c0),np.where(swap,c0,c1)
+        p0,p1=dq(c0),dq(c1); pal4=np.stack([p0,p1,(2*p0+p1)/3,(p0+2*p1)/3],1); pal3=np.stack([p0,p1,(p0+p1)/2,p0+1e4],1)
+        pal=np.where(anyt[:,None,None],pal3,pal4); d=((blk[:,:,None,:]-pal[:,None,:,:])**2).sum(3)
+        idx=d.argmin(2).astype(np.uint32); err=np.take_along_axis(d,idx[:,:,None].astype(np.int64),2)[:,:,0]
+        err=np.where(op,err,0).sum(1); idx[(c0==c1)&~anyt]=0; idx[~op]=3
+        return c0,c1,idx,err
+    c0,c1,idx,err=assign(q565(mx),q565(mn))
+    # least-squares refinement of the two end colours (opaque 4-colour blocks): solve for the colours that best fit the current index assignment, keep a block's change only if its error drops
+    al=np.array([1.0,0.0,2/3,1/3],np.float32)
+    for _ in range(3):
+        a_=al[idx.astype(np.int64)]; b_=1-a_; saa=(a_*a_).sum(1); sbb=(b_*b_).sum(1); sab=(a_*b_).sum(1); det=saa*sbb-sab*sab
+        ok=(det>1e-3)&~anyt
+        axs=(a_[:,:,None]*blk).sum(1); bxs=(b_[:,:,None]*blk).sum(1); dd=np.where(ok,det,1.0)[:,None]
+        e0=(sbb[:,None]*axs-sab[:,None]*bxs)/dd; e1=(saa[:,None]*bxs-sab[:,None]*axs)/dd
+        n0,n1,nidx,nerr=assign(np.where(ok,q565(e0),c0),np.where(ok,q565(e1),c1)); better=ok&(nerr<err)
+        c0=np.where(better,n0,c0); c1=np.where(better,n1,c1); idx=np.where(better[:,None],nidx,idx); err=np.where(better,nerr,err)
     bits=np.zeros(len(blk),np.uint32)
     for i in range(16): bits|=idx[:,i]<<(2*i)
     out=np.zeros((len(blk),2),'<u4'); out[:,0]=c0.astype(np.uint32)|(c1.astype(np.uint32)<<16); out[:,1]=bits
@@ -62,13 +80,17 @@ def _bc3_alpha_np(a):
 def encode(img,fmt='DXT1'):
     """PIL image -> DDS bytes (DXT1 or DXT5). Uses Pillow when it can write DXT, otherwise a built-in encoder."""
     img=img.convert('RGBA'); w,h=img.size
+    punch=fmt=='DXT1' and int(np.asarray(img)[...,3].min())<128                           # 1-bit alpha (hair cards): Pillow's DXT1 writer drops it
     try:
+        if punch: raise ValueError('punch-through alpha')
         o=io.BytesIO(); img.save(o,format='DDS',pixel_format=fmt); raw=o.getvalue()[128:]
+        # older Pillow builds (Android) ignore pixel_format and write uncompressed RGBA: only trust the result when it is really DXT-sized
+        if len(raw)!=((w+3)//4)*((h+3)//4)*(8 if fmt=='DXT1' else 16) or o.getvalue()[84:88]!=fmt.encode(): raise ValueError('Pillow wrote no DXT')
         return _hdr(w,h,fmt.encode(),len(raw))+raw                       # Pillow's header carries a pitch, not the linear size the game's files have
     except Exception: pass
     W,H=(w+3)//4*4,(h+3)//4*4
     if (W,H)!=(w,h): img=img.resize((W,H))
-    a=np.asarray(img); col=_bc1_np(a[...,:3])
+    a=np.asarray(img); col=_bc1_np(a[...,:3],a[...,3] if punch else None)
     if fmt=='DXT1': return _hdr(W,H,b'DXT1',len(col))+col
     al=_bc3_alpha_np(a[...,3]); c=np.frombuffer(col,np.uint8).reshape(-1,8)
     return _hdr(W,H,b'DXT5',len(c)*16)+np.concatenate([al,c],1).tobytes()

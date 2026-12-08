@@ -11,12 +11,13 @@ def bpe_block(d,p):
             c+=1
         if c>=256: break
     size=d[p]|(d[p+1]<<8); p+=2
-    out=bytearray(); stack=[]; end=p+size
-    while p<end or stack:
-        if stack: ch=stack.pop()
-        else: ch=d[p]; p+=1
-        if ch==left[ch]: out.append(ch)
-        else: stack.append(right[ch]); stack.append(left[ch])
+    end=p+size; exp=[bytes((i,)) for i in range(256)]; done=[l == i for i, l in enumerate(left)]
+    def ex(c):                                   # expansion of a code, memoised (bytes join runs in C - several times faster than a per-byte stack)
+        if done[c]: return exp[c]
+        done[c] = True; exp[c] = ex(left[c]) + ex(right[c]); return exp[c]
+    for c in range(256):
+        if not done[c]: ex(c)
+    out = b''.join(map(exp.__getitem__, d[p:end])); p = end
     return bytes(out),p
 def bpe_decode(d,pos):
     assert d[pos:pos+4]==b'BPE '

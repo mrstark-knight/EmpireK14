@@ -1,3 +1,4 @@
+import re
 """WWE 2K26 mod -> WWE 2K19 pack porter (engine, no GUI).
 
 scan_base(pac)            -> BasePac   (what the 2K19 pack contains: models, textures, tables)
@@ -159,6 +160,19 @@ class SrcMesh:
     pass
 
 
+ATTIRE = None          # name of the attire folder to read when a mod holds several (None = the first one)
+
+
+def list_attires(folder):
+    """attire folders of a 2K26 mod: every folder that directly holds an .mcd and is not the BaseModel (a mod can carry two or more attires)"""
+    out = set()
+    for root, _, files in os.walk(folder):
+        if any(f.lower().endswith('.mcd') for f in files):
+            rel = os.path.relpath(root, folder)
+            if 'basemodel' not in rel.lower(): out.add(rel)
+    return sorted(out)
+
+
 class ModSource:
     """Every mesh of every .mcd found in a 2K26 mod folder."""
 
@@ -171,6 +185,12 @@ class ModSource:
                     paths.append(os.path.join(root, f))
         if not paths:
             raise PortError('No .mcd files found in that folder.')
+        att = list_attires(folder)
+        if len(att) > 1:                                                                  # several attires: only the chosen one (default: the first) is read, never a mix
+            want = [a_ for a_ in str(ATTIRE or '').split('|') if a_ in att] or [att[0]]                # 'a|b' reads several attires together (e.g. a separate jacket pack)
+            use = '|'.join(want)
+            paths = [p for p in paths if 'basemodel' in os.path.relpath(p, folder).lower() or os.path.relpath(os.path.dirname(p), folder) in want]
+            log('  mod has %d attires %s - using %s' % (len(att), att, use))
         for p in sorted(paths):
             rel = os.path.relpath(p, folder)
             try:
@@ -192,6 +212,11 @@ class ModSource:
                 sm.key = sm.material
                 self.meshes.append(sm)
             self._unique_keys(p, [m_ for m_ in self.meshes if m_.path == p])
+        seen_ = {}
+        for m_ in self.meshes:                                                           # the same mesh name in two attires (two jackets): the later one gets a suffix
+            if m_.kind != 'attire': continue
+            n_ = seen_.get(m_.key, 0) + 1; seen_[m_.key] = n_
+            if n_ > 1: m_.key = '%s__%d' % (m_.key, n_)
         if not self.meshes:
             raise PortError('No readable meshes found.')
 
@@ -245,7 +270,7 @@ def guess_role(kind, material, mc, k):
     if 'knee' in m: return 'gear_knee'
     if any(t in m for t in ('wrist', 'glove', 'elbow', 'armband')): return 'gear_wrist'
     if any(t in m for t in ('shoe', 'boot')): return 'gear_shoes'
-    if any(t in m for t in ('trunk', 'short', 'pant', 'bottom', 'brief', 'tight', 'skirt')): return 'gear_bottoms'
+    if any(t in m for t in ('trunk', 'short', 'pant', 'bottom', 'brief', 'underwear', 'tight', 'skirt')): return 'gear_bottoms'
     return 'gear_body'
 
 
@@ -254,9 +279,11 @@ def find_texture(sm, kinds):
     if not os.path.isdir(d):
         return None
     files = {f.lower(): f for f in os.listdir(d)}
-    m = getattr(sm, 'key', sm.material).lower(); m = m[2:] if m.startswith('m_') else m
+    m = getattr(sm, 'key', sm.material).lower().split('__')[0]; m = m[2:] if m.startswith('m_') else m
     stems = []
-    for s in (m, m.replace('transb_', ''), (sm.obj or '').lower()):
+    mat = (getattr(sm, 'material', '') or '').lower().split('__')[0]; mat = mat[2:] if mat.startswith('m_') else mat
+    alias = re.sub(r'^(.*?)_([lr])$', r'\2_\1', m)                                                  # wrist_r -> r_wrist, kneepad_l -> l_kneepad
+    for s in (mat, m, alias, m.replace('transb_', ''), (sm.obj or '').lower()):                       # the material's own name first: mesh M_Wrist_R uses material r_wrist
         if s and s not in stems: stems.append(s)
     for s in stems:
         for kd in kinds:

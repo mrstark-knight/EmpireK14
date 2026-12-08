@@ -15,6 +15,8 @@ LOG = print
 GEAR_SPEC = {'cloth': dict(g_fSpecLev=0.9, g_fSpecPow=20.0, g_fSSLevel=0.0, g_fSpecLvBase=0.5, g_fSpecPwBase=8.0),
              'leather': dict(g_fSpecLev=2.2, g_fSpecPow=60.0, g_fSSLevel=0.0, g_fSpecLvBase=1.2, g_fSpecPwBase=20.0)}
 
+SKIN_SPEC = dict(g_fSpecLev=1.6, g_fSpecPow=70.0, g_fSpecLvBase=0.9)      # Cody's skin is oily (5.0 / 100 / 3.0): that is the 'shiny model'; a 2K26 skin is mostly matte
+
 
 def fl(v): return struct.unpack('>I', struct.pack('>f', v))[0]
 
@@ -47,15 +49,31 @@ def bone_map_2k26(bones26, bip):
 # ======================================================================== source meshes
 _RT = {}
 def rig_for(mc, bip):
-    k = id(mc)
-    if k not in _RT:
-        mp, direct = bone_map_2k26(mc.bones, bip); _RT[k] = (mp, Retarget(mc.bones, bip, mp, direct))
-    return _RT[k]
+    k = (id(mc), id(bip))
+    if k not in _RT or _RT[k][0] is not mc or _RT[k][1] is not bip:      # keep references: a freed object's id() can be reused by the next skeleton
+        mp, direct = bone_map_2k26(mc.bones, bip); _RT[k] = (mc, bip, mp, Retarget(mc.bones, bip, mp, direct))
+    return _RT[k][2], _RT[k][3]
 
 
+EYE_SCALE = 0.78                                                                    # size of the base eyeballs relative to the base head when fitted into a mod head
 EYE_SHIFT = np.array([0.0, -0.35, 0.0])   # extra offset for the fitted eyeballs (cm)
+EYE_DY = 0.0
+EYE_ROLL = 0.0
+EYE_PUSH = 0.62
+EYE_GROW = 1.02
+EYE_GAP = 0.55     # cm the eye front sits behind the lid surface (smaller = further out of the socket)
 MAX_TRIS_BY_MATERIAL = {'tights': 8000}   # legwear is a skin-tight copy of the legs: cheap to decimate
 MAX_TRIS = 25000          # a single 2K26 mesh above this is welded + decimated (2K14 draws far fewer triangles than 2K26)
+
+
+_DONOR = []                                                      # [body mesh] while a run is going (weight donor for attire files whose skeleton has no bone names)
+_NAMED = {}
+
+
+def _named_rig(mc, bip):
+    k = id(mc)
+    if k not in _NAMED: _NAMED[k] = (mc, int(sum(bone_map_2k26(mc.bones, bip)[1])) > 0)
+    return _NAMED[k][1]
 
 
 def src_geometry(sm, bip, tops=4, wmin=0.03, max_tris=None, log=None, follow=None):
@@ -75,7 +93,18 @@ def src_geometry(sm, bip, tops=4, wmin=0.03, max_tris=None, log=None, follow=Non
         used = np.unique(tri); remap = np.full(len(pos), -1); remap[used] = np.arange(len(used))
         pos, nrm, uv, sb, sw = pos[used], nrm[used], uv[used], sb[used], sw[used]; tri = remap[tri]
         (log or print)('  %s: %d tris reduced to %d (welded + decimated, %d verts)' % (sm.key, n0, len(tri), len(pos)))
-    if follow is not None:                                        # head attachment (mask): move with the head mesh's own retarget displacement, so it stays glued to the face
+    if _DONOR and sm.kind == 'attire' and not _named_rig(mc, bip):   # an attire pack with an anonymous skeleton (bone_0000 ...): weights and retarget come from the nearest vertices of the body mesh
+        from scipy.spatial import cKDTree
+        bm = _DONOR[0]; hs = engine.src_arrays(bm)[0]
+        _DONOR.clear()
+        try: hn, _, _, _, bob, bow = src_geometry(bm, bip, log=lambda *a: None)
+        finally: _DONOR.append(bm)
+        d_, ix = cKDTree(hs).query(pos, k=6); w = 1.0 / (d_ + 0.3); w /= w.sum(1, keepdims=True)
+        pos = pos + (((hn - hs)[ix]) * w[..., None]).sum(1)
+        ob = bob[ix[:, 0]]; ow = bow[ix[:, 0]]
+        return pos, -nrm, uv, tri, ob, ow
+    if KEEP_SKELETON: pass                                        # alignment of the 2K26 skeleton kept as authored
+    elif follow is not None:                                        # head attachment (mask): move with the head mesh's own retarget displacement, so it stays glued to the face
         from scipy.spatial import cKDTree
         hs, hn = follow; d, ix = cKDTree(hs).query(pos, k=6); w = 1.0 / (d + 0.3); w /= w.sum(1, keepdims=True)
         pos = pos + (((hn - hs)[ix]) * w[..., None]).sum(1)
@@ -92,6 +121,17 @@ def src_geometry(sm, bip, tops=4, wmin=0.03, max_tris=None, log=None, follow=Non
         s = sum(w for _, w in it)
         for j, (b, w) in enumerate(it): ob[v, j] = b; ow[v, j] = w / s
     return pos, -nrm, uv, tri, ob, ow
+
+
+TURN_BONES = ('UpperArm', 'Forearm', 'Hand', 'Finger', 'Thigh', 'Calf', 'Foot', 'Toe', 'Clavicle', 'Spine', 'Neck')       # 'Bip Spine' also matches 'Bip Spine1'
+
+
+def _rot_between(a, b):
+    """minimal rotation matrix (applied to column vectors) taking unit vector a onto unit vector b"""
+    v = np.cross(a, b); s = np.linalg.norm(v); c = float(a @ b)
+    if s < 1e-9: return np.eye(3) if c > 0 else -np.eye(3)
+    k = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    return np.eye(3) + k + k @ k * ((1 - c) / (s * s))
 
 
 class Retarget:
@@ -124,18 +164,38 @@ class Retarget:
                 nm_ = bones26[i]['name']
                 e = names.get(PREF.get(nm_, ''), None) if nm_ in PREF else first_direct(i)
                 if e is not None and np.linalg.norm(self.P[e] - self.P[i]) > 1e-3: self.end[i] = e
+        # shape-preserving retarget: every skinned segment is turned (minimal rotation, twist kept) from its 2K26 direction onto its 2K14 direction and stretched along its axis
+        # to the 2K14 bone length - girth and muscle shape of the mod stay as authored, the rig / rest pose is the 2K14 one
+        self.Pb = np.array([Pb[mp[i]] for i in range(n)]); self.R = {}; self.u = {}; self.sc = {}; self.parent = [b['parent'] for b in bones26]
+        for i in range(n):
+            e = self.end[i]
+            if not direct[i] or e < 0 or not any(t in bip[mp[i]]['name'] for t in TURN_BONES): continue   # pelvis / head keep the plain displacement (their 2K26 bones are stubs)
+            u0 = self.P[e] - self.P[i]; l0 = np.linalg.norm(u0); u1 = self.Pb[e] - self.Pb[i]; l1 = np.linalg.norm(u1)
+            if l0 < 1e-3 or l1 < 1e-3: continue
+            u0 /= l0; u1 /= l1; self.R[i] = _rot_between(u0, u1); self.u[i] = (u0, u1); self.sc[i] = float(np.clip(l1 / l0, 0.7, 1.4))
     def __call__(self, pos, sb, sw):
         d = np.zeros_like(pos)
         for b in np.unique(sb[sw > 0]):
             a = self.anc[b]; m = (sb == b) & (sw > 0)
             rows, cols = np.nonzero(m); w = sw[rows, cols]
+            if SHAPE_RETARGET:
+                if a in self.R:                                               # segment: turn + stretch along the bone
+                    u0, u1 = self.u[a]; v = pos[rows] - self.P[a]; al = (v @ u0)[:, None]; perp = v - al * u0
+                    new = self.Pb[a] + al * self.sc[a] * u1 + perp @ self.R[a].T
+                else:                                                         # leaf (head, hand tip ...): follow the rotation of the nearest turned ancestor
+                    j = a; R = np.eye(3)
+                    while j >= 0:
+                        if j in self.R: R = self.R[j]; break
+                        j = self.parent[j]
+                    new = self.Pb[a] + (pos[rows] - self.P[a]) @ R.T
+                np.add.at(d, rows, w[:, None] * (new - pos[rows])); continue
             if self.end[a] < 0: dv = np.tile(self.D[a], (len(rows), 1))
             else:
                 e = self.end[a]; ax = self.P[e] - self.P[a]; t = np.clip(((pos[rows] - self.P[a]) @ ax) / (ax @ ax), 0, 1)[:, None]
                 dv = (1 - t) * self.D[a] + t * self.D[e]
             np.add.at(d, rows, w[:, None] * dv)
         tot = sw.sum(1, keepdims=True); d = d / np.maximum(tot, 1e-9)
-        return pos + d
+        return pos + d * RETARGET_STRENGTH
 
 
 # ======================================================================== palette splitting
@@ -182,7 +242,26 @@ ATLAS = (2048, 1024)
 
 def choose_layout(ms):
     TILES.clear(); keys = {s.key.lower().replace('m_', '', 1) for s in ms.meshes}
-    TILES.update(TILES_WIDE if keys & {'outfit', 'mask1', 'starthing', 'l_kneepad'} else TILES_CODY)
+    odd = {k for k in {s.key.lower().replace('m_', '', 1) for s in ms.meshes if s.kind == 'attire' and s.role in USE_DEFAULT and s.tris > 0}} - set(TILES_CODY) - {'head', 'body', 'tops', 'tights', 'pants', 'trousers'}
+    TILES.update(TILES_WIDE if (keys & {'outfit', 'mask1', 'starthing', 'l_kneepad'}) or odd else TILES_CODY)               # pieces the Cody layout has no tile for (underwear, wrist_r, kneepad_l ...) -> the roomier layout with a tile allocator
+    if 'outfit' in TILES:                                                      # 2K25-style layout: give long tights / tops / sleeve pieces their own tile where the slot is not taken by a piece of this mod
+        for name, rect, clash in (('tops', (0, 512, 512, 512), {'mask1'}), ('tights', (512, 512, 512, 512), {'mask'}),
+                                  ('l_a_acce', (1280, 768, 256, 256), {'jacket1'}), ('r_a_acce', (1792, 768, 256, 128), {'star'})):
+            if name in keys and not (keys & clash): TILES[name] = rect
+    # pieces this layout has no tile for (underwear, elbow pads ...): they get the atlas rectangles of tiles this mod does not use
+    have = {s.key.lower().split('__')[0].replace('m_', '', 1) for s in ms.meshes if s.kind == 'attire' and s.role in USE_DEFAULT and s.tris > 0}
+    extra = sorted([k for k in have if k not in TILES and k not in ('head', 'body')], key=lambda k: (not any(t in k for t in ('underwear', 'brief', 'trunk')), k))
+    if extra and 'outfit' in TILES:
+        used = [v for k_, v in TILES.items() if k_ in keys or k_ in ('tops', 'tights', 'l_a_acce', 'r_a_acce')]
+        free = [TILES.pop(n) for n in ('mask1', 'mask', 'outfit', 'jacket1', 'l_kneepad', 'star', 'starthing') if n in TILES and n not in keys and TILES[n][2] * TILES[n][3] >= 128 * 128 and TILES[n] not in used]
+        free.sort(key=lambda r: -r[2] * r[3])
+        big = [k for k in extra if any(t in k for t in ('underwear', 'brief', 'trunk'))]; small = [k for k in extra if k not in big]
+        for k in big:
+            if free: TILES[k] = free.pop(0)                                    # the trunks keep a large rectangle
+        cells = []
+        for (x, y, w, h) in free:                                              # small pieces (elbow pads ...) share 256x256 cells, the rest stays free for hair / beard
+            cw = min(w, 256); ch = min(h, 256); cells += [(x + i * cw, y + j * ch, cw, ch) for j in range(h // ch) for i in range(w // cw)]
+        for k, r in zip(small, cells): TILES[k] = r
 
 
 def load_img(path, size=None):
@@ -210,12 +289,102 @@ def build_container(entries):
     out = bytes(o) + bytes(body); return out + b'\0' * ((-len(out)) % 16)
 
 
+# ------------------------------------------------------------------------------------------------ hair / beard cards
+HAIR_SLOTS = [(0, 512, 512, 512), (512, 512, 512, 512), (1024, 512, 512, 256), (1536, 512, 512, 256), (1024, 768, 256, 256), (1280, 768, 256, 256)]
+HAIR_COLOR = (66, 44, 32)
+HAIR_FILL = 11                                                                       # card fill radius (texels at 2048): higher = denser / less see-through
+
+
+def _overlap(a, b): return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
+def hair_map_path(sm, suffix):
+    stem = sm.key.lower(); stem = stem[2:] if stem.startswith('m_') else stem
+    d = os.path.join(os.path.dirname(sm.path), 'Textures')
+    for n in (stem, stem.rstrip('0123456789')):
+        f = os.path.join(d, '%s_%s.dds' % (n, suffix))
+        if os.path.isfile(f): return f
+    return None
+
+
+def bake_vertex_color(sm, size):
+    """Rasterise the mesh's per-vertex colour paint (COLOR stream, linear) into its first UV set -> (h, w, 3) sRGB uint8 or None.  2K26 stores the hair / beard colour
+    (root-to-tip gradient, highlights) as vertex paint, 2K14 has no vertex colour, so it is baked into the colour texture."""
+    mc, k = sm.mcd, sm.k; col = mc.stream(k, 'COLOR')
+    if col is None or len(col) == 0: return None
+    pos, nrm, uv, tri = engine.src_arrays(sm); w, h = size
+    c = (col[:, :3].astype(float) / 255.0) ** (1 / 2.2) * 255.0                       # vertex paint is linear: encode to sRGB
+    img = np.zeros((h, w, 3)); cov = np.zeros((h, w), bool)
+    P = np.stack([np.clip(uv[:, 0], 0, 1) * (w - 1), np.clip(uv[:, 1], 0, 1) * (h - 1)], 1)
+    for t in tri:
+        a, b, d = P[t[0]], P[t[1]], P[t[2]]
+        x0, x1 = int(np.floor(min(a[0], b[0], d[0]))), int(np.ceil(max(a[0], b[0], d[0]))); y0, y1 = int(np.floor(min(a[1], b[1], d[1]))), int(np.ceil(max(a[1], b[1], d[1])))
+        den = (b[1] - d[1]) * (a[0] - d[0]) + (d[0] - b[0]) * (a[1] - d[1])
+        if abs(den) < 1e-9: continue
+        gx, gy = np.meshgrid(np.arange(x0, x1 + 1), np.arange(y0, y1 + 1))
+        l0 = ((b[1] - d[1]) * (gx - d[0]) + (d[0] - b[0]) * (gy - d[1])) / den; l1 = ((d[1] - a[1]) * (gx - d[0]) + (a[0] - d[0]) * (gy - d[1])) / den; l2 = 1 - l0 - l1
+        m = (l0 >= -0.02) & (l1 >= -0.02) & (l2 >= -0.02) & (gx < w) & (gy < h)
+        if not m.any(): continue
+        img[gy[m], gx[m]] = l0[m, None] * c[t[0]] + l1[m, None] * c[t[1]] + l2[m, None] * c[t[2]]; cov[gy[m], gx[m]] = True
+    if not cov.any(): return None
+    try:                                                                              # texels outside every UV island take the nearest painted colour (cards are filled out later)
+        from scipy.ndimage import distance_transform_edt
+        ix = distance_transform_edt(~cov, return_distances=False, return_indices=True); img = img[ix[0], ix[1]]
+    except Exception:
+        img[~cov] = img[cov].mean(0)
+    return np.clip(img, 0, 255).astype(np.uint8)
+
+
+def hair_tile_image(sm, size, rgb, log=print):
+    """colour + 1-bit strand alpha for a hair-card tile, from the 2K26 'rai' map (G = strand alpha, R = root-to-tip)"""
+    from PIL import ImageFilter
+    f = hair_map_path(sm, 'rai'); rgb = np.array(rgb, float)
+    if not f:
+        log('  %s: no hair map found, cards stay solid' % sm.key); return Image.new('RGBA', size, tuple(int(v) for v in rgb) + (255,))
+    rai = TX.decode(open(f, 'rb').read()).convert('RGBA'); R, G = rai.split()[0], rai.split()[1]
+    # 2K26 strands are 1-2 texels wide and sparse; 2K14 shows hair as alpha-tested cards.  Fill each card (large dilation, so it reads as solid hair, not see-through)
+    # and keep the strand structure as colour streaks.
+    A = G.filter(ImageFilter.MaxFilter(HAIR_FILL)).filter(ImageFilter.GaussianBlur(1.5)).resize(size, Image.BOX)
+    a = (np.asarray(A) > 40).astype(np.uint8) * 255
+    streak = np.asarray(G.filter(ImageFilter.GaussianBlur(2)).resize(size, Image.BOX)).astype(float) / 255
+    root = np.asarray(R.resize(size, Image.BOX)).astype(float) / 255
+    sh = np.clip(0.55 * root + 1.6 * streak, 0, 1.4)
+    baked = None
+    try: baked = bake_vertex_color(sm, size)
+    except Exception as e: log('  %s: vertex colour bake failed (%s), using the flat hair colour' % (sm.key, e))
+    if baked is not None:
+        base = baked.astype(float); log('  %s: hair colour baked from the mesh vertex paint (mean %d %d %d)' % (sm.key, *base.reshape(-1, 3).mean(0)))
+        col = np.clip(base * (0.9 + 0.2 * sh[..., None]), 0, 255).astype(np.uint8)                                            # the mesh's own vertex colour, only a faint strand streak on top
+    else: col = np.clip(rgb[None, None, :] * (0.55 + 0.75 * sh[..., None]), 0, 255).astype(np.uint8)
+    return Image.fromarray(np.dstack([col, a]), 'RGBA')
+
+
+def thin_cards(pos, tris, max_verts):
+    """drop whole connected strips (hair cards) until the vertex count fits"""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    if len(np.unique(tris)) <= max_verts: return tris
+    n = len(pos); a = np.concatenate([tris[:, 0], tris[:, 1]]); b = np.concatenate([tris[:, 1], tris[:, 2]])
+    _, lab = connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n)), directed=False)
+    tl = lab[tris[:, 0]]; comps = np.unique(tl); nv = {c: len(np.unique(tris[tl == c])) for c in comps}
+    tot = sum(nv.values()); keep = set(comps); rng = np.random.RandomState(7); order = rng.permutation(comps)
+    for c in order:
+        if tot <= max_verts: break
+        keep.discard(c); tot -= nv[c]
+    return tris[np.isin(tl, list(keep))]
+
+
+def compact(pos, nrm, uv, tris):
+    u, inv = np.unique(tris, return_inverse=True)
+    return pos[u], nrm[u], uv[u], inv.reshape(-1, 3)
+
+
 # ======================================================================== the port
 ROLE_TILE = {'head': 'head', 'body': 'body'}
 def tile_of(sm):
     if sm.role in ROLE_TILE: return ROLE_TILE[sm.role]
-    m = sm.key.lower(); m = m[2:] if m.startswith('m_') else m
-    if 'outfit' not in TILES: m = {'tights': 'trunks', 'pants': 'trunks', 'trousers': 'trunks'}.get(m, m)            # long legwear shares the legwear tile
+    m = sm.key.lower().split('__')[0]; m = m[2:] if m.startswith('m_') else m
+    if 'outfit' not in TILES: m = {'tights': 'trunks', 'pants': 'trunks', 'trousers': 'trunks', 'tops': 'jacket'}.get(m, m)            # long legwear shares the legwear tile
     return m if m in TILES else None
 
 
@@ -234,13 +403,14 @@ def _dilate(m, k):
 
 def _inpaint(img, m):
     try:
-        import cv2; return cv2.inpaint(img, m * 255, 7, cv2.INPAINT_TELEA)
+        import cv2; return cv2.inpaint(img, m * 255, 12, cv2.INPAINT_TELEA)
     except ImportError:
         from scipy.ndimage import distance_transform_edt, gaussian_filter
         idx = distance_transform_edt(m > 0, return_distances=False, return_indices=True)
         f = img[idx[0], idx[1]].astype(float)
         for c in range(3): f[..., c] = gaussian_filter(f[..., c], 4)
         return np.where((m > 0)[..., None], f, img).astype('u1')
+
 
 def fix_skin(col, cody_col):
     """Fill black (covered-by-clothing) holes in the body skin tile and grade skin towards 2K14's warmer tone."""
@@ -254,7 +424,11 @@ def fix_skin(col, cody_col):
     dark = np.zeros(lum.shape, 'u1')
     for (ya, yb, xa, xb) in ((196, 240, 580, 1024),):                    # clothing-covered islands (underarm / back)
         dark[ya:yb, xa:xb] = (lum[ya:yb, xa:xb] < 260)
-    dark = _dilate(dark, 9)
+    from scipy import ndimage as _ndi                                                     # large near-black islands are clothing-covered skin (Cena's shoulders): paint them over too
+    lab_, nl_ = _ndi.label(_ndi.binary_closing(body.max(2) < 85, iterations=3))
+    if nl_:
+        big_ = np.isin(lab_, [i for i, n_ in enumerate(np.bincount(lab_.ravel())) if i and n_ >= 150]); dark = np.maximum(dark, big_.astype('u1'))
+    dark = _dilate(dark, 15)
     inp = _inpaint(body, dark); a[y0:y1, x0:x1] = inp
     # 2) tone: match mean skin colour (head & body) to Cody's, +saturation
     for box in ((0, 0, 512, 512), (512, 0, 1536, 512)):
@@ -267,6 +441,47 @@ def fix_skin(col, cody_col):
         out = reg * gain; out = lum * gain.mean() + (out - lum * gain.mean()) * 1.2
         a[sy0:sy1, sx0:sx1] = np.where(sk, np.clip(out, 0, 255), reg).astype('u1')
     return Image.fromarray(a, 'RGB')
+
+
+def skeleton_targets(mc, bip):
+    """world positions the 2K14 skeleton is moved to so that it carries the 2K26 body: torso, head, shoulders and hips sit exactly on the 2K26 joints; each limb keeps the
+    2K26 bone LENGTHS but points along the 2K14 rest direction (T-pose), so 2K14 animations still pose arms and legs correctly. Fingers / face bones follow their parents."""
+    mp_, direct_ = bone_map_2k26(mc.bones, bip); P26 = world_mats(mc.bones); Wb = world_mats(bip); ix = {b['name']: i for i, b in enumerate(bip)}
+    i26 = {}
+    for i, b in enumerate(mc.bones):
+        if direct_[i]: i26.setdefault(bip[mp_[i]]['name'], i)
+    q26 = lambda n: np.asarray(P26[i26[n]][3, :3], float)
+    t = {}
+    for n in ('Bip Pelvis', 'Bip Spine', 'Bip Spine1', 'Bip Neck', 'Bip Head'):
+        if n in i26: t[n] = q26(n)
+    for S in ('L', 'R'):
+        for chain in (['Bip %s Clavicle', 'Bip %s UpperArm', 'Bip %s Forearm', 'Bip %s Hand'], ['Bip %s Thigh', 'Bip %s Calf', 'Bip %s Foot', 'Bip %s Toe0']):
+            names = [c % S for c in chain]
+            if any(n not in i26 or n not in ix for n in names): continue
+            t[names[0]] = q26(names[0]); t[names[1]] = q26(names[1])                   # clavicle / shoulder (hip / thigh) exactly on the 2K26 joint
+            if 'Clavicle' in names[0] and 'Bip Spine1' in t:                           # 2K14 animates the clavicle from the spine axis (the 2K26 sternum joint sits ~6 cm in front and
+                c_ = t[names[0]].copy(); c_[2] = t['Bip Spine1'][2]; t[names[0]] = c_      # makes the shoulders roll forward / the upper back look bent): keep the pivot on the spine axis
+            for a, b in zip(names[1:], names[2:]):
+                d = np.asarray(Wb[ix[b]][3, :3] - Wb[ix[a]][3, :3], float); d /= max(np.linalg.norm(d), 1e-9)
+                t[b] = t[a] + d * np.linalg.norm(q26(b) - q26(a))
+    return t
+
+
+def fit_bones(x, m, targets):
+    """Move the bones of a 2K14 model onto world positions `targets` {bone name: xyz} (rotations unchanged, unlisted bones keep their local offsets and follow their parents).
+    Returns (patched bytes, Wold, Wnew); only the bone translations of the file are changed."""
+    from jboy19 import euler_matrix
+    bones = m['bones']; nb = len(bones); Wold = world_mats(bones); Wnew = [None] * nb; Tnew = np.zeros((nb, 3))
+    for k, b in enumerate(bones):
+        R = euler_matrix(b['E']); q = b['parent']
+        if b['name'] in targets:
+            P = np.asarray(targets[b['name']], float); T = P if q < 0 else (P - Wnew[q][3, :3]) @ Wnew[q][:3, :3].T
+        else: T = np.array(b['T'], float)
+        M = np.eye(4); M[:3, :3] = R; M[3, :3] = T; Wnew[k] = M if q < 0 else M @ Wnew[q]; Tnew[k] = T
+    y = bytearray(x); bp = int.from_bytes(x[40:44], 'big') + 8
+    for k in range(nb):
+        if np.abs(Tnew[k] - np.array(bones[k]['T'])).max() > 1e-6: struct.pack_into('>fff', y, bp + 80 * k + 16, *Tnew[k])
+    return bytes(y), Wold, Wnew
 
 
 def _set_positions(me, pos):
@@ -299,6 +514,20 @@ def tuck_under(pos, MP, MN, log=print, reach=None, depth=1.2, ymax=None):
     log('  head: %d vertices tucked under the mask' % mv.sum()); tuck_under.moved = mv; return out
 
 
+def eye_forward(head_pos, eye_pos, proud=0.25):
+    """push every eyeball forward (z is negative-forward) until its front sits just proud of the lid surface around it - after the retarget the balls end up behind the head's
+    eye openings and show as black sockets"""
+    out = eye_pos.copy()
+    for sgn in (1, -1):
+        sel = out[:, 0] * sgn > 0
+        if not sel.any(): continue
+        c = out[sel].mean(0); near = head_pos[np.hypot(head_pos[:, 0] - c[0], head_pos[:, 1] - c[1]) < 1.4]
+        if len(near) < 8: continue
+        surf = np.percentile(near[:, 2], 3); dz = (surf - proud) - out[sel][:, 2].min()
+        if dz < 0: out[sel, 2] += dz
+    return out
+
+
 def eye_targets(head_pos, eye_pos):
     """The eyelid slits of the ported head are found as the densest horizontal band of vertices below each eyeball; every eyeball is moved so that it sits
     in its slit (retargeting moves the eye mesh and the head by different amounts, which buries the eyeballs inside the head)."""
@@ -311,12 +540,14 @@ def eye_targets(head_pos, eye_pos):
         band = win[abs(win[:, 1] - y0) < 0.5]
         target = np.array([(band[:, 0].min() + band[:, 0].max()) / 2, y0, band[:, 2].mean() - 0.3 + 1.2])          # eyeball front just proud of the lid plane (eye mesh is 2.4 cm deep)
         res.append((sgn, target - c))
+    if any(np.linalg.norm(dv) > 3.0 for _, dv in res): return None                       # a 'slit' more than 3 cm from the eyeball is the mouth / brow, not an eyelid: trust the retarget
     return res
 
 
 
-def list_meshes(mod_folder):
+def list_meshes(mod_folder, attire=None):
     """[(material, role, triangles)] of every mesh of a 2K26 mod that the porter can place in a 2K14 pack"""
+    engine.ATTIRE = attire
     ms = engine.ModSource(mod_folder, log=lambda *a: None); choose_layout(ms)
     return [(s.key, s.role, int(s.tris)) for s in ms.meshes if s.role in USE_DEFAULT and s.tris > 0 and tile_of(s)]
 
@@ -324,13 +555,27 @@ def list_meshes(mod_folder):
 USE_DEFAULT = ('head', 'body', 'gear_body', 'gear_bottoms', 'gear_shoes', 'gear_knee', 'gear_wrist')
 
 
-def run(base_path, mod_folder, out_path, use=USE_DEFAULT, log=print, select=None):
+def run(base_path, mod_folder, out_path, use=USE_DEFAULT, log=print, select=None, hair=True, hair_color=None, max_hair_verts=11000, keep_skeleton=False, convert_eyes=False, capture=None, retarget=1.0, hair_fill=None, attire=None, fit_skeleton=False):
+    global KEEP_SKELETON, RETARGET_STRENGTH, HAIR_FILL
+    engine.ATTIRE = attire
+    if keep_skeleton: fit_skeleton = True                                               # keeping the 2K26 alignment now means moving the 2K14 bones onto it (a raw 2K26 mesh on the untouched 2K14 bones turns arms inward and stretches fingers)
+    if fit_skeleton: keep_skeleton = False
+    if hair_fill: HAIR_FILL = int(hair_fill) | 1
+    KEEP_SKELETON = bool(keep_skeleton); RETARGET_STRENGTH = float(retarget)
     d = open(base_path, 'rb').read(); secs = read_pac(d); sec = secs[0]
     mem = {m['id']: m for m in sec['mem']}; main = sec['mem'][0]; x = main['data']; m = read_jboy(x)
     bip = m['bones']; raw = [raw_mesh(x, m, i) for i in range(m['count'])]
     tpl_body, tpl_head = raw[1], raw[5]
     ms = engine.ModSource(mod_folder, log=lambda *a: None); choose_layout(ms)
+    skel_targets = None
+    if fit_skeleton:                                                                   # move the 2K14 skeleton first; the meshes are then retargeted onto it (limbs turned to the T-pose, torso / head untouched)
+        bm = [s for s in ms.meshes if s.role == 'body']
+        if bm:
+            skel_targets = skeleton_targets(bm[0].mcd, bip)
+            x, Wo, Wn = fit_bones(x, m, skel_targets); m = read_jboy(x); bip = m['bones']
+            log('skeleton: %d joints of the 2K14 skeleton placed on the 2K26 body (largest move %.1f), limbs kept in the 2K14 T-pose direction' % (len(skel_targets), max(np.linalg.norm(Wn[k][3, :3] - Wo[k][3, :3]) for k in range(len(Wo)))))
     sel = [s for s in ms.meshes if s.role in use and s.tris > 0 and tile_of(s) and (select is None or s.key in select)]
+    _DONOR[:] = [s for s in sel if s.role == 'body'][:1]
     if not sel: raise SystemExit('no meshes selected for this pack')
     log('selected 2K26 meshes: ' + ', '.join('%s[%s]' % (s.key, s.role) for s in sel))
 
@@ -373,6 +618,23 @@ def run(base_path, mod_folder, out_path, use=USE_DEFAULT, log=print, select=None
         else: nrm.paste((128, 128, 255, 16), (T[0], T[1], T[0] + T[2], T[1] + T[3]))
         src = analog.get(t, legs); msk.paste(msk.crop(src).resize((T[2], T[3]), Image.BILINEAR), (T[0], T[1]))
         log('  tile %-9s <- %s' % (t, os.path.basename(cp or '-')))
+    eye_img = None
+    if convert_eyes and any(s.role == 'head' for s in sel):
+        for t in (t for t in ms.meshes if t.role == 'eyes' and t.tris > 0):
+            f_ = engine.find_texture(t, engine.COLOR_KINDS)
+            if f_:
+                eye_img = TX.decode(open(f_, 'rb').read()).convert('RGB').resize((EYE_TILE[2], EYE_TILE[3]), Image.LANCZOS)
+                col.paste(eye_img.convert('RGBA'), (EYE_TILE[0], EYE_TILE[1])); log('  tile eyes     <- %s' % os.path.basename(f_)); break
+    hair_src = []; hair_alpha = {}
+    if hair:
+        hsel = [t for t in ms.meshes if t.role in ('hair', 'beard') and t.tris > 0]                # hair / beard are not in the mesh list: the Hair option decides
+        used = [TILES[t] for t in done]
+        for t in hsel:
+            grid = [(x, y, 512, 256) for y in range(0, 1024, 256) for x in range(0, 2048, 512)] + [(x, y, 256, 256) for y in range(0, 1024, 256) for x in range(0, 2048, 256)]
+            slot = next((c for c in HAIR_SLOTS + grid if not any(_overlap(c, u) for u in used) and not any(_overlap(c, u) for u in TILES.values())), None)
+            if slot is None: log('  no free atlas tile for %s' % t.key); continue
+            used.append(slot); im = hair_tile_image(t, (slot[2], slot[3]), hair_color or HAIR_COLOR, log)
+            col.paste(im, (slot[0], slot[1])); hair_src.append((t, slot)); hair_alpha[slot] = im.split()[3]; log('  tile %-9s <- %s_rai.dds (hair cards)' % (t.key, t.key))
     if any(s.role in ('head', 'body') for s in sel): col = fix_skin(col, cody_col)     # attire-only mods leave the base's own skin alone
     col = col.convert('RGBA')
     col_dds = TX.encode_mips(col.convert('RGBA'), 'DXT1')
@@ -382,8 +644,16 @@ def run(base_path, mod_folder, out_path, use=USE_DEFAULT, log=print, select=None
     for t in done:
         X, Y, W, H = TILES[t]; box = (X // 4, Y // 2, (X + W) // 4, (Y + H) // 2); sz = (box[2] - box[0], box[3] - box[1])
         tn = nrm.crop((X, Y, X + W, Y + H)); rgb = tn.convert('RGB').resize(sz, Image.BOX); al = tn.split()[3].resize(sz, Image.BOX)
+        if t in ('head', 'body'):
+            from PIL import ImageFilter
+            ar = np.asarray(rgb.filter(ImageFilter.GaussianBlur(1.2))).astype(float)
+            ar[..., :2] = 128 + (ar[..., :2] - 128) * 0.5; ar[..., 2] = 255 - (255 - ar[..., 2]) * 0.5
+            rgb = Image.fromarray(np.clip(ar, 0, 255).astype('u1'), 'RGB')
         rgb.putalpha(al); nrm_small.paste(rgb, box[:2])
         msk_small.paste(msk.convert('RGB').crop((X, Y, X + W, Y + H)).resize(sz, Image.BOX), box[:2])
+    for slot, al in hair_alpha.items():          # the base's hair cards keep their strand mask in the normal map's alpha too: write ours there (flat normal), or Cody's old strands would clip our cards
+        box = (slot[0] // 4, slot[1] // 2, (slot[0] + slot[2]) // 4, (slot[1] + slot[3]) // 2); sz = (box[2] - box[0], box[3] - box[1])
+        tile = Image.new('RGBA', sz, (128, 128, 255, 255)); tile.putalpha(al.resize(sz, Image.BOX)); nrm_small.paste(tile, box[:2])
     nrm_dds = TX.encode_mips(nrm_small, 'DXT5'); msk_dds = TX.encode_mips(msk_small, 'DXT1')
     pass
 
@@ -392,11 +662,59 @@ def run(base_path, mod_folder, out_path, use=USE_DEFAULT, log=print, select=None
     keep = [0, 9, 13, 14]                                                             # eye, mouth bag, teeth (their UVs stay in the untouched part of the atlas)
     if not any(s.role in ('head', 'body') for s in sel):                              # attire-only mod: keep every mesh of the base pack, add the gear
         keep = list(range(len(raw))); log('attire-only mod: keeping all base meshes')
-    fit = {}
+    fit = {}; conv_eyes = []
     if any(s.role == 'head' for s in sel):                                              # fit the base's eyes / mouth parts to the new head
         for role, bi in (('eyes', 0), ('mouthbag', 9)):
             ss = [t for t in ms.meshes if t.role == role and t.tris > 0]
             if not ss: continue
+            if role == 'eyes' and convert_eyes:                                           # the mod's own eye meshes replace the base eyes
+                hp = [src_geometry(t, bip, log=log)[0] for t in ms.meshes if t.role == 'head' and t.tris > 0]
+                fol = None
+                try:                                                                           # the eyes move with the head's own retarget displacement, so they keep the exact 2K26 position relative to the face
+                    ht_ = max([t for t in ms.meshes if t.role == 'head' and t.tris > 0], key=lambda t: t.tris)
+                    hr_ = engine.src_arrays(ht_)[0]; hn_ = src_geometry(ht_, bip, log=lambda *a: None)[0]
+                    if len(hr_) == len(hn_): fol = (hr_, hn_)
+                except Exception as ex: log('  eyes: head-follow unavailable (%s)' % ex)
+                geo = [src_geometry(t, bip, log=log, follow=fol) for t in ss]; allp = np.concatenate([g[0] for g in geo])
+                tg = None                                                                    # the mod's eyes stay exactly where the 2K26 model has them (the slit search moved them ~0.7 cm inward)
+                for g in geo:
+                    if tg:
+                        for sgn, dv in tg: g[0][g[0][:, 0] * sgn > 0] += dv
+                if hp:                                                                         # depth: the eye front sits EYE_GAP behind the lid surface; both eyes get the same push (symmetry)
+                    H_ = max(hp, key=len); ap = np.concatenate([g[0] for g in geo]); dzs = []
+                    gap = EYE_GAP                                                                # the gap the mod's own eyes have to its own lids (raw 2K26 data) is reproduced
+                    try:
+                        hs_ = max([t for t in ms.meshes if t.role == 'head' and t.tris > 0], key=lambda t: t.tris); rh = engine.src_arrays(hs_)[0]
+                        re_ = np.concatenate([engine.src_arrays(t)[0] for t in ss]); gs_ = []
+                        for sgn in (1, -1):
+                            e_ = re_[re_[:, 0] * sgn > 0]; c0 = e_.mean(0); n0 = rh[np.hypot(rh[:, 0] - c0[0], rh[:, 1] - c0[1]) < 1.0]
+                            if len(n0) >= 8: gs_.append(e_[:, 2].min() - np.percentile(n0[:, 2], 3))
+                        if gs_: gap = float(np.clip(np.mean(gs_) * EYE_PUSH, 0.2, 0.8)); log('  eye depth taken from the 2K26 mod: %.2f cm behind the lids' % gap)
+                    except Exception as ex: log('  eye depth: default (%s)' % ex)
+                    for sgn in (1, -1):
+                        sel_ = ap[:, 0] * sgn > 0
+                        if not sel_.any(): continue
+                        c_ = ap[sel_].mean(0); nr_ = H_[np.hypot(H_[:, 0] - c_[0], H_[:, 1] - c_[1]) < 1.0]
+                        if len(nr_) >= 8: dzs.append((np.percentile(nr_[:, 2], 3) + gap) - ap[sel_][:, 2].min())
+                    if dzs:
+                        dz_ = float(np.clip(np.mean(dzs), -2.4, 0.0))
+                        for g in geo: g[0][:, 2] += dz_
+                        log('  eyes moved %.2f cm forward to sit in the lids' % -dz_)
+                if EYE_GROW != 1.0:                                                            # grow each eyeball about its own centre
+                    ap = np.concatenate([g[0] for g in geo])
+                    for sgn in (1, -1):
+                        if (ap[:, 0] * sgn > 0).any():
+                            c_ = ap[ap[:, 0] * sgn > 0].mean(0)
+                            for g in geo:
+                                q = g[0][:, 0] * sgn > 0; g[0][q] = c_ + (g[0][q] - c_) * EYE_GROW
+                if EYE_DY or EYE_ROLL:
+                    ap = np.concatenate([g[0] for g in geo])
+                    for sgn in (1, -1):
+                        c_ = ap[ap[:, 0] * sgn > 0].mean(0); th = np.radians(EYE_ROLL) * sgn; cs, sn = np.cos(th), np.sin(th)
+                        for g in geo:
+                            q = g[0][:, 0] * sgn > 0; r_ = g[0][q] - c_
+                            g[0][q] = c_ + np.stack([r_[:, 0] * cs - r_[:, 1] * sn, r_[:, 0] * sn + r_[:, 1] * cs + EYE_DY, r_[:, 2]], 1)
+                conv_eyes.extend(zip(ss, geo)); log('  eyes: converting the mod\'s %d eye mesh(es)' % len(ss)); continue
             bp = mesh_geometry(x, m, bi)[0]
             gps = [src_geometry(t, bip, log=log)[0] for t in ss]; gp = np.concatenate(gps) if role == 'eyes' else gps[0]
             if len(gp) == len(bp) or role == 'eyes':
@@ -408,19 +726,35 @@ def run(base_path, mod_folder, out_path, use=USE_DEFAULT, log=print, select=None
                     if tg:
                         for sgn, dv in tg: gp[gp[:, 0] * sgn > 0] += dv
                         log('  eyes moved into the eyelid slits: shifts ' + ', '.join('(%.1f %.1f %.1f)' % tuple(dv) for _, dv in tg))
-                    if len(gp) != len(bp) or len(ss) > 1:                                                # 2K25 eyes are other meshes: keep the base eyeballs, move each to the new eye position
+                    if len(gp) != len(bp) or len(ss) > 1:                                                # 2K25 eyes are other meshes: put each base eyeball exactly where the mod's eye is, at the mod's eye size
                         q = bp.copy()
                         for sgn in (1, -1):
                             a_, b_ = gp[gp[:, 0] * sgn > 0], q[q[:, 0] * sgn > 0]
-                            if len(a_) and len(b_): q[q[:, 0] * sgn > 0] += a_.mean(0) - b_.mean(0)
+                            if len(a_) and len(b_):
+                                s_ = float(np.mean((a_.max(0) - a_.min(0)) / np.maximum(b_.max(0) - b_.min(0), 1e-3)))
+                                q[q[:, 0] * sgn > 0] = a_.mean(0) + (b_ - b_.mean(0)) * float(np.clip(s_, 0.5, 1.3))
                         gp = q
-                    fit[bi] = gp + EYE_SHIFT
+                    fit[bi] = gp
                 else: fit[bi] = bp + (gp - bp).mean(0)
                 if role == 'mouthbag':
-                    for bj in (13, 14):                                                   # teeth / tongue follow the mouth bag
-                        fit[bj] = mesh_geometry(x, m, bj)[0] + (gp - bp).mean(0)
+                    ext = lambda v: np.maximum(v.max(0) - v.min(0), 1e-3)
+                    sc_ = np.clip(ext(gp) / ext(bp), 0.6, 1.15); sc_[1] = 1.0 if sc_[1] > 0.9 else sc_[1]      # the mod's mouth can be narrower than the base's: teeth / tongue are scaled with it, so they stay inside the lips
+                    cb, cg = bp.mean(0), gp.mean(0)
+                    for bj in (13, 14):                                                   # teeth / tongue follow the mouth bag (shift + width / depth)
+                        tp = mesh_geometry(x, m, bj)[0]; fit[bj] = cg + (tp - cb) * (sc_ * 0.96)
+                    log('  teeth / tongue scaled to the new mouth: x %.2f  y %.2f  z %.2f' % tuple(sc_ * 0.96))
                 log('  fitted %s to the new head (shift %.2f)' % (role, np.linalg.norm((gp - bp).mean(0))))
-    for i in keep: new.append(_set_positions(raw[i], fit[i]) if i in fit else raw[i])
+    for i in keep:
+        if i == 0 and conv_eyes: continue
+        new.append(_set_positions(raw[i], fit[i]) if i in fit else raw[i])
+    if conv_eyes:
+        for t, (pos, nrm_f, uv, tris, ob, ow) in conv_eyes:
+            uv2 = np.stack([(EYE_TILE[0] + np.clip(uv[:, 0], 0, 1) * EYE_TILE[2]) / ATLAS[0], (EYE_TILE[1] + np.clip(uv[:, 1], 0, 1) * EYE_TILE[3]) / ATLAS[1]], 1) if eye_img is not None else \
+                np.stack([0.7552 + uv[:, 0] * 0.052, 0.261 + uv[:, 1] * 0.1036], 1)
+            for tsel in split_parts(ob, ow, tris):
+                P, N, UV, TR, pal, si, wt = extract_part(pos, nrm_f, uv2, tris, ob, ow, tsel)
+                new.insert(0, make_mesh14(raw[0], P, N, UV, TR, pal, si, wt))
+            log('  %-14s %5d verts (converted eye mesh)' % (t.key, len(pos)))
     stats = []
     follow = None
     hs_ = [t for t in sel if t.role == 'head']
@@ -430,7 +764,7 @@ def run(base_path, mod_folder, out_path, use=USE_DEFAULT, log=print, select=None
     TK = [src_geometry(s, bip, log=log) for s in sel if s.role == 'gear_bottoms']
     if TK:
         from scipy.spatial import cKDTree as _KD
-        TP = np.concatenate([g[0] for g in TK]); TT = _KD(TP); T_Y0 = TP[:, 1].min() + 2.0                # tights top edge (y is negative-up)
+        TP = np.concatenate([g[0] for g in TK]); TNn = np.concatenate([-g[1] for g in TK]); TT = _KD(TP); T_Y0 = TP[:, 1].min() + 2.0                # tights top edge (y is negative-up)
     JK = [src_geometry(s, bip, log=log) for s in sel if s.role == 'gear_body' and 'jacket' in s.key.lower()]
     if JK:
         from scipy.spatial import cKDTree
@@ -447,7 +781,8 @@ def run(base_path, mod_folder, out_path, use=USE_DEFAULT, log=print, select=None
         pos, nrm_f, uv, tris, ob, ow = src_geometry(s, bip, log=log, follow=(follow if (follow is not None and 'mask' in s.key.lower()) else None))
         if MKP is not None and s.role == 'head': pos = tuck_under(pos, MKP, MKN, log, ymax=MKY)
         if TK and s.role == 'body':                                                   # skin under tight legwear would poke through it
-            dt_, _ = TT.query(pos); bur = (dt_ < 2.0) & (pos[:, 1] > T_Y0)
+            dt_, it_ = TT.query(pos); sdt_ = ((pos - TP[it_]) * TNn[it_]).sum(1)              # only skin that is really INSIDE the cloth goes (the old 2 cm radius tore the skin open at the hems / leg openings)
+            bur = (dt_ < 0.9) & (sdt_ < 0.0) & (pos[:, 1] > T_Y0 + 1.0)
             kt = ~bur[tris].all(1); log('  body: removed %d triangles under the tights' % (~kt).sum()); tris = tris[kt]
         if JK and s.role == 'body':                                                   # drop skin triangles buried under the jacket (they poke through it when animated)
             dj, ij = JT.query(pos); sdj = ((pos - JP[ij]) * JN[ij]).sum(1)
@@ -459,6 +794,8 @@ def run(base_path, mod_folder, out_path, use=USE_DEFAULT, log=print, select=None
         if s.role.startswith('gear'):
             feel = 'leather' if s.role in ('gear_shoes', 'gear_knee') else 'cloth'
             ov = {k: fl(v) for k, v in GEAR_SPEC[feel].items()}
+        elif s.role in ('body', 'head'):
+            ov = {k: fl(v) for k, v in SKIN_SPEC.items()}
         parts = split_parts(ob, ow, tris)
         for pi, tsel in enumerate(parts):
             P, N, UV, TR, pal, si, wt = extract_part(pos, nrm_f, uv2, tris, ob, ow, tsel)
@@ -468,37 +805,84 @@ def run(base_path, mod_folder, out_path, use=USE_DEFAULT, log=print, select=None
         log('  %-14s %5d verts %5d tris -> %d mesh parts (palette <= %d bones)' % (s.key, len(pos), len(tris), len(parts), PAL_MAX))
     y = build14(m, x, new)
     main['data'] = y
-    # hair model: hidden (hair conversion not done yet)
+    # hair model (member 0x2710, its own 7-bone skeleton): the mod's hair / beard cards, all weighted to the head bone
     for mid, mm in mem.items():
         if mid == 0x2710:
             xh = mm['data']; mh = read_jboy(xh); rh = [raw_mesh(xh, mh, i) for i in range(mh['count'])]
-            mm['data'] = build14(mh, xh, [hidden_mesh14(rh[0])])
+            parts = []
+            if hair_src:
+                head_i = [i for i, b_ in enumerate(mh['bones']) if b_['name'] == 'Bip Head'][0]
+                share = {t.key: (len(hair_src) and 1.0 / len(hair_src)) for t, _ in hair_src}
+                if len(hair_src) == 2: share = {hair_src[0][0].key: 0.62, hair_src[1][0].key: 0.38}
+                for t, T in hair_src:
+                    pos, nrm_f, uv, tris, ob, ow = src_geometry(t, bip, log=log, follow=follow)
+                    tris = thin_cards(pos, tris, int(min(max_hair_verts, 64000) * share[t.key]))          # one hair mesh holds at most 65535 vertices
+                    pos, nrm_f, uv, tris = compact(pos, nrm_f, uv, tris)
+                    uv2 = np.stack([(T[0] + uv[:, 0] * T[2]) / ATLAS[0], (T[1] + uv[:, 1] * T[3]) / ATLAS[1]], 1)
+                    parts.append((pos, nrm_f, uv2, tris)); log('  %-14s %5d verts %5d tris (hair cards)' % (t.key, len(pos), len(tris)))
+                off = np.cumsum([0] + [len(q[0]) for q in parts])
+                P = np.concatenate([q[0] for q in parts]); N = np.concatenate([q[1] for q in parts]); UVh = np.concatenate([q[2] for q in parts])
+                TR = np.concatenate([q[3] + o for q, o in zip(parts, off)])
+                slots = rh[0]['slots']; si = -np.ones((len(P), slots), int); si[:, 0] = 0
+                wt = np.zeros((len(P), slots)); wt[:, 0] = 1.0
+                if skel_targets: xh = fit_bones(xh, mh, skel_targets)[0]
+                mm['data'] = build14(mh, xh, [make_mesh14(rh[0], P, N, UVh, TR, [head_i], si, wt)])
+            else:
+                if skel_targets: xh = fit_bones(xh, mh, skel_targets)[0]
+                mm['data'] = build14(mh, xh, [hidden_mesh14(rh[0])])
+        elif mid == 0x4e20 and skel_targets:                                              # eyelash model: bones follow, its vertices are carried along with their own skin weights
+            xe = mm['data']; me_ = read_jboy(xe); xe2, Wo, Wn = fit_bones(xe, me_, skel_targets)
+            REL = np.array([np.linalg.inv(Wo[k]) @ Wn[k] for k in range(len(Wo))]); new_e = []
+            for i_ in range(me_['count']):
+                rm = raw_mesh(xe, me_, i_); pos_, _n, _uv, _t, bone_, wt_ = mesh_geometry(xe, me_, i_); ph = np.concatenate([pos_, np.ones((len(pos_), 1))], 1); d_ = np.zeros_like(pos_)
+                for sl in range(wt_.shape[1]):
+                    mk_ = wt_[:, sl] > 0
+                    if mk_.any(): d_[mk_] += wt_[mk_, sl, None] * (np.einsum('ni,nij->nj', ph[mk_], REL[bone_[mk_, sl]])[:, :3] - pos_[mk_])
+                new_e.append(_set_positions(rm, pos_ + d_))
+            mm['data'] = build14(me_, xe2, new_e)
     # texture containers
     def rebuild(mid, repl):
         b = mem[mid]['data']; ents = []
         for name, off, size in parse_tex_container(b): ents.append((name, repl.get(name, b[off:off + size])))
         mem[mid]['data'] = build_container(ents)
     rebuild(0xc, {'color': col_dds}); rebuild(0xa, {'normal': nrm_dds, 'Mask': msk_dds})
+    if capture is not None:                                                                # building one attire of a two-attire pack: hand the section back
+        capture.append(sec); return stats
     out = write_pac(d, secs)
     open(out_path, 'wb').write(out)
     log('wrote %s  (%d bytes; base was %d)' % (out_path, len(out), len(d)))
     return stats
 
 
-MAIN_BUDGET = 3000000          # bytes of the decoded main model; packs with a 3.20 MB model load, a 3.57 MB one crashed
+MAIN_BUDGET = 6000000
+SHAPE_RETARGET = True                                                              # True: keep the mod's body shape on the 2K14 rig (rotate/stretch per bone); False: plain joint displacement
+RETARGET_STRENGTH = 1.0                                                            # 1 = full move onto the 2K14 skeleton, 0 = keep the 2K26 body as authored, between = blend (keeps 2K25 proportions, less pose mismatch)
+KEEP_SKELETON = False                                                              # True: keep the mod's own 2K26 rest-pose alignment (no retarget onto the 2K14 skeleton)
+EYE_TILE = (1546, 267, 108, 107)                                                   # the base's eye texture region in the colour atlas          # bytes of the decoded main model; packs with a 3.20 MB model load, a 3.57 MB one crashed
 
 
-def run_fit(base_path, mod_folder, out_path, budget=None, log=print, select=None):
+def run_fit(base_path, mod_folder, out_path, budget=None, log=print, select=None, max_quality=False, **kw):
+    engine.ATTIRE = kw.get('attire')
     """run() repeated with smaller triangle limits on clothing meshes until the main model fits the size budget (head and body keep their detail)"""
-    global MAX_TRIS_BY_MATERIAL
+    global MAX_TRIS_BY_MATERIAL, MAX_TRIS
+    if max_quality:                                    # no triangle caps, no decimation, no size fitting: every vertex of the mod is ported
+        saved_all = (MAX_TRIS, dict(MAX_TRIS_BY_MATERIAL)); MAX_TRIS = 10 ** 9; MAX_TRIS_BY_MATERIAL = {}; kw.setdefault('max_hair_verts', 60000)
+        try:
+            stats = run(base_path, mod_folder, out_path, log=log, select=select, **kw)
+            size = len(kw['capture'][-1]['mem'][0]['data']) if kw.get('capture') is not None else len(read_pac(open(out_path, 'rb').read())[0]['mem'][0]['data'])
+            log('main model %.2f MB (maximum quality, no limit)' % (size / 1e6))
+            if size > 3.2e6: log('NOTE: bigger than 3.2 MB - earlier tests showed a 3.57 MB main model crashing the game; if it crashes, port again with "Maximum quality" switched off')
+            return stats
+        finally: MAX_TRIS, MAX_TRIS_BY_MATERIAL = saved_all[0], saved_all[1]
     budget = MAIN_BUDGET if budget is None else budget
     ms = engine.ModSource(mod_folder, log=lambda *a: None); role = {s.key: s.role for s in ms.meshes}
     saved = dict(MAX_TRIS_BY_MATERIAL); lim = {}
     try:
         for attempt in range(5):
             MAX_TRIS_BY_MATERIAL = dict(saved); MAX_TRIS_BY_MATERIAL.update({k.lower().replace('m_', '', 1): v for k, v in lim.items()})
-            stats = run(base_path, mod_folder, out_path, log=log, select=select)
-            size = len(read_pac(open(out_path, 'rb').read())[0]['mem'][0]['data'])
+            if kw.get('capture') is not None: del kw['capture'][:]
+            stats = run(base_path, mod_folder, out_path, log=log, select=select, **kw)
+            size = len(kw['capture'][-1]['mem'][0]['data']) if kw.get('capture') is not None else len(read_pac(open(out_path, 'rb').read())[0]['mem'][0]['data'])
             log('main model %.2f MB (budget %.2f MB)' % (size / 1e6, budget / 1e6))
             if size <= budget: return stats
             gear = [(m, v, t) for m, v, t, p in stats if not role.get(m, '').startswith(('head', 'body'))]
@@ -510,6 +894,26 @@ def run_fit(base_path, mod_folder, out_path, budget=None, log=print, select=None
         log('WARNING: could not fit the size budget; the game may crash')
         return stats
     finally: MAX_TRIS_BY_MATERIAL = saved
+
+
+
+def run_pack(base_path, mod_folder, out_path, ring_select, entrance_select, budget=None, log=print, **kw):
+    """ONE .pac holding the ring attire (first section) and the entrance attire (second section), like the packs that carry both.
+    ring_select / entrance_select: iterables of mesh keys (None = every mesh; empty = that attire is not ported).  With only one of them
+    the result is an ordinary single-attire pack."""
+    jobs = [(n, s) for n, s in (('ring', ring_select), ('entrance', entrance_select)) if s is None or len(list(s)) > 0]
+    if not jobs: raise ValueError('nothing selected')
+    if len(jobs) == 1:
+        n, s = jobs[0]; log('--- %s attire only' % n)
+        return run_fit(base_path, mod_folder, out_path, budget=budget, log=log, select=None if s is None else set(s), **kw)
+    secs = []
+    for n, s in jobs:
+        log('--- %s attire -> section %d of the pack' % (n, len(secs) + 1)); cap = []
+        run_fit(base_path, mod_folder, out_path, budget=budget, log=log, select=None if s is None else set(s), capture=cap, **kw)
+        secs.append(cap[-1])
+    d = open(base_path, 'rb').read(); out = write_pac(d, secs)
+    open(out_path, 'wb').write(out); log('wrote %s  (%d bytes, ring attire + entrance attire)' % (out_path, len(out)))
+    return out_path
 
 
 if __name__ == '__main__':

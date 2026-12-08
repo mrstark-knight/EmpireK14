@@ -1,4 +1,4 @@
-"""Ring attire / entrance attire porting.  Each 2K14 attire is its own .pac, so a mod's meshes can be sent to the ring pack, the entrance pack, or both."""
+"""Ring attire / entrance attire porting.  A 2K14 .pac can hold two attires (ring = first, entrance = second), so one pack carries both; each mesh goes to the ring attire, the entrance attire, or both."""
 import os, sys, zipfile, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -10,13 +10,19 @@ def prepare_mod(path):
     return path
 
 
-def list_meshes(mod_path):
+def list_attires(mod_path):
+    import engine
+    return engine.list_attires(mod_path)
+
+
+def list_meshes(mod_path, attire=None):
     import port14
-    return port14.list_meshes(mod_path)
+    return port14.list_meshes(mod_path, attire)
 
 
-def port_targets(mod_path, targets, log=print):
+def port_targets(mod_path, targets, log=print, options=None):
     """targets: [{'name': 'ring'|'entrance', 'base': base.pac, 'out': out.pac, 'select': iterable of material names or None for all}]
+    options: extra port14.run_fit keywords, e.g. {'keep_skeleton': True, 'convert_eyes': True, 'hair': False}.
     Targets with an empty selection are skipped.  Returns the list of written files."""
     import port14
     written = []
@@ -25,5 +31,12 @@ def port_targets(mod_path, targets, log=print):
         if sel is not None and not sel:
             log('--- %s: nothing selected, skipped' % t['name']); continue
         log('--- %s attire -> %s' % (t['name'], t['out']))
-        port14.run_fit(t['base'], mod_path, t['out'], log=log, select=sel); written.append(t['out'])
+        port14.run_fit(t['base'], mod_path, t['out'], log=log, select=sel, **(options or {})); written.append(t['out'])
     return written
+
+
+def port_pack(mod_path, base, out, ring, entrance, log=print, options=None):
+    """ONE .pac with the ring attire (section 1) and the entrance attire (section 2).  ring / entrance: mesh keys (None = all, empty = skip that attire)."""
+    import port14
+    log('--- %s' % out)
+    port14.run_pack(base, mod_path, out, ring, entrance, log=log, **(options or {})); return [out]

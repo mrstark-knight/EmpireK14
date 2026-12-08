@@ -1,0 +1,185 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>EmpireK14</title>
+<style>
+:root{--bg:#0a111d;--panel:#0e1827;--panel2:#0b1422;--line:#1a2b44;--tx:#dbe6f3;--mut:#7f93ab;--ac:#2ee6c5;--ac2:#14b89c;--warn:#ffb454;--err:#ff6b6b}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font:13.5px/1.35 "Segoe UI",system-ui,Roboto,sans-serif;overflow:hidden}
+#app{display:grid;grid-template-columns:minmax(520px,1fr) minmax(380px,.8fr);grid-template-rows:auto 1fr auto;height:100%}
+header{grid-column:1/3;display:flex;align-items:flex-end;gap:12px;padding:14px 22px 6px}
+.logo{font-size:34px;font-weight:700;color:var(--ac);letter-spacing:.5px;line-height:1}.logo small{font-size:12px;font-weight:400;color:var(--mut);letter-spacing:0;margin-left:10px}
+.dir{margin-left:auto;font-size:22px;font-weight:700;letter-spacing:.5px}.dir i{color:var(--mut);font-style:normal;margin:0 8px;font-weight:400}
+#left{overflow:auto;padding:4px 16px 16px 22px;min-height:0}
+#right{display:flex;flex-direction:column;min-height:0;padding:0 16px 0 6px;border-left:1px solid #0f1b2e}
+h3{font-size:13px;font-weight:600;color:var(--ac);margin:14px 0 6px}
+.box{background:var(--panel);border:1px solid var(--line);padding:10px 12px}
+.row{display:flex;gap:8px;align-items:center}.row>.grow{flex:1;min-width:0}
+input[type=text],select{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--tx);padding:9px 10px;font:inherit;border-radius:0;outline:none;min-height:38px}
+input[type=text]:focus,select:focus{border-color:var(--ac2)}
+select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--ac) 50%),linear-gradient(135deg,var(--ac) 50%,transparent 50%);background-position:calc(100% - 17px) 16px,calc(100% - 12px) 16px;background-size:5px 5px;background-repeat:no-repeat;padding-right:30px}
+button{font:inherit;color:var(--tx);background:none;border:0;padding:9px 12px;cursor:pointer;min-height:38px;border-radius:0}
+button.lnk{color:var(--tx)}button.lnk:hover{color:var(--ac)}button:disabled{opacity:.4;cursor:default}
+.ck{display:flex;gap:8px;align-items:flex-start;padding:5px 2px;cursor:pointer;user-select:none}
+.ck input{position:absolute;opacity:0;pointer-events:none}.bx{flex:none;width:15px;height:15px;margin-top:1px;border:1px solid #3a5272;background:var(--panel2);display:grid;place-items:center}
+.ck input:checked+.bx{border-color:var(--ac)}.ck input:checked+.bx:after{content:"";width:7px;height:7px;background:var(--ac)}
+.ck input:focus-visible+.bx{outline:2px solid var(--ac2)}
+.cols{display:grid;grid-template-columns:230px 1fr;gap:18px;max-height:300px}
+.cols .pieces{overflow:auto;min-height:130px;max-height:280px;border-left:1px solid var(--line);padding-left:14px}
+.cols h4{margin:0 0 6px;font-size:14px;font-weight:600}
+.tools{display:flex;gap:16px;font-size:12.5px}.tools button{padding:2px 0;min-height:26px;color:var(--tx)}
+table{width:100%;border-collapse:collapse}th{font-weight:400;color:var(--mut);text-align:left;font-size:12px;padding:3px 6px}td{padding:2px 6px;border-top:1px solid #12223a;vertical-align:middle}td.n{max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}td.t{color:var(--mut);text-align:right;font-size:12px}
+.hint{color:var(--mut);font-size:12px}.sec2{margin-top:6px;display:flex;align-items:center;gap:8px}
+#log{height:150px;background:#070d17;border:1px solid var(--line);margin-top:10px;padding:8px 10px;overflow:auto;font:11.5px/1.35 ui-monospace,Consolas,monospace;color:#9fb4cc;white-space:pre-wrap;word-break:break-word}
+#adv{display:none;margin-top:6px}#adv.on{display:block}.num{width:96px!important}
+footer{grid-column:1/3;display:flex;gap:14px;align-items:center;padding:10px 22px;border-top:1px solid #0f1b2e;background:#08101b}
+#port{background:var(--ac2);color:#04251f;font-weight:700;letter-spacing:.6px;padding:0 34px;min-height:44px;font-size:14px}#port:hover:not(:disabled){background:var(--ac)}
+#prog{flex:1;height:14px;background:var(--panel2);border:1px solid var(--line);position:relative;overflow:hidden}#bar{position:absolute;inset:0 auto 0 0;width:0;background:linear-gradient(90deg,var(--ac2),var(--ac));transition:width .35s}
+#stat{min-width:90px;font-size:12px;color:var(--mut)}
+#save{display:none;background:#143a3a;color:var(--ac);font-weight:600}
+/* 3D */
+#vh,.vh{display:flex;align-items:center;gap:8px;padding:8px 2px;flex-wrap:wrap;color:var(--mut);font-size:12px}#vh b{color:var(--tx);letter-spacing:.3px}
+#vh .sp,.vh .sp{flex:1}#vh button,.vh button{padding:4px 8px;min-height:30px;color:var(--tx);font-size:13px}
+#vw{flex:1;min-height:0;display:grid;grid-template-columns:1fr 150px;border:1px solid var(--line);background:#091321}
+#frame{width:100%;height:100%;border:0;background:#0a111d}
+#mv{border-left:1px solid var(--line);overflow:auto;padding:6px 8px;font-size:12px;background:var(--panel)}#mv .t{color:var(--ac);font-size:11px;letter-spacing:.6px;margin-bottom:4px}
+#tabs{display:flex;gap:6px;padding:6px 0}#tabs button{border:1px solid var(--line);padding:4px 12px;min-height:30px}#tabs button.on{border-color:var(--ac2);color:var(--ac)}
+#empty{display:grid;place-items:center;color:var(--mut);height:100%;text-align:center;padding:20px}
+#vf{padding:6px 2px;font-size:12px;color:var(--mut)}
+#nav{display:none}
+@media(max-width:900px){
+ #app{grid-template-columns:1fr;grid-template-rows:auto 1fr auto auto}
+ header{grid-column:1;padding:12px 16px 4px}.logo{font-size:28px}.dir{font-size:15px}
+ #left{padding:0 12px 12px}#right{display:none;padding:0 10px;border:0;grid-column:1}
+ body.v #left{display:none}body.v #right{display:flex}
+ footer{grid-column:1;flex-wrap:wrap;padding:8px 12px;gap:8px}#port{flex:1}#prog{flex-basis:100%;order:3}
+ #nav{display:grid;grid-template-columns:1fr 1fr;grid-column:1;background:#08101b;border-top:1px solid #0f1b2e;padding-bottom:env(safe-area-inset-bottom)}
+ #nav button{min-height:52px;font-weight:600;letter-spacing:.5px;color:var(--mut)}#nav button.on{color:var(--ac);box-shadow:inset 0 3px 0 var(--ac)}
+ .cols{grid-template-columns:1fr;max-height:none}.cols .pieces{border:0;padding:0;max-height:340px}
+ #vw{grid-template-columns:1fr}#mv{display:none}#mv.on{display:block;position:absolute;right:10px;top:150px;width:200px;max-height:55%;z-index:5;border:1px solid var(--line)}
+ .ck{padding:9px 2px}.bx{width:20px;height:20px}.ck input:checked+.bx:after{width:10px;height:10px}
+ input[type=text],select{min-height:46px;font-size:15px}button{min-height:46px}.tools button{min-height:40px;padding:6px 4px}
+ td{padding:6px 6px}#log{height:120px}.hide-m{display:none}#vh button,.vh button{min-height:34px;padding:2px 8px}#vh,.vh{gap:2px 6px}
+}
+</style></head><body>
+<div id="app">
+<header><div class="logo">EmpireK14<small>character porter</small></div><div class="dir">2K26<i>→</i>2K14</div></header>
+<div id="left">
+ <h3>1. Base WWE 2K14 character pack (.pac)</h3>
+ <div class="box row"><div class="grow"><input type="text" id="base" readonly></div><button class="lnk" id="bBase">Browse...</button></div>
+ <h3>2. WWE 2K26 mod to port (folder, or .zip / .rar / .7z)</h3>
+ <div class="box row"><div class="grow"><input type="text" id="mod" readonly placeholder="Choose the mod ..."></div><button class="lnk" id="bDir">Folder...</button><button class="lnk" id="bZip">Archive...</button></div>
+ <div class="sec2" id="attRow" style="display:none"><span class="hint">Attire:</span><div class="grow" style="flex:1"><select id="att"></select></div></div>
+ <h3>3. Which pieces to use from the 2K26 mod (ticked = ported)</h3>
+ <div class="box"><div class="cols">
+  <div><h4>Character</h4><div id="chars"><div class="hint">Choose a mod first.</div></div></div>
+  <div style="min-width:0"><div class="row" style="justify-content:space-between;flex-wrap:wrap"><h4 style="margin:0">Attire pieces <span class="hint" style="font-weight:400">(tick the attire each piece goes into)</span></h4><div class="tools"><button id="pAll">All usable</button><button id="pNone">None</button></div></div>
+  <div class="pieces" id="pieces"></div></div>
+ </div></div>
+ <h3>4. Options</h3>
+ <div class="box">
+  <label class="ck"><input type="checkbox" id="oSep"><span class="bx"></span><span>Separate ENTRANCE attire: a second attire in the same .pac (pick Ring / Entrance per piece)</span></label>
+  <label class="ck"><input type="checkbox" id="oEyes" checked><span class="bx"></span><span>Use the mod's own eye meshes (placed exactly where 2K26 has them)</span></label>
+  <label class="ck"><input type="checkbox" id="oHair" checked><span class="bx"></span><span>Port hair and beard</span></label>
+  <label class="ck"><input type="checkbox" id="oMax" checked><span class="bx"></span><span>Maximum quality: no size limit (untick if the game crashes on loading)</span></label>
+  <div class="row" id="outRow" style="margin-top:6px"><span class="hint" style="white-space:nowrap">Output .pac:</span><div class="grow"><input type="text" id="out"></div><button class="lnk" id="bOut">Save as...</button></div>
+ </div>
+ <div class="hint" style="margin:8px 2px"><button class="lnk" id="bAdv" style="padding:4px 0;min-height:28px;color:var(--mut)">Advanced options ▸</button></div>
+ <div id="adv" class="box">
+  <label class="ck"><input type="checkbox" id="oFit" checked><span class="bx"></span><span>Fit the 2K14 skeleton to the 2K26 body (recommended: keeps belts and straps as authored)</span></label>
+  <label class="ck"><input type="checkbox" id="oKeep"><span class="bx"></span><span>Keep the 2K26 skeleton alignment as authored (can break hands)</span></label>
+  <div class="row" style="margin-top:6px"><span class="hint" style="flex:1">Hair strand width (3 thin … 15 solid)</span><input type="text" class="num" id="hFill" value="11" inputmode="numeric"></div>
+  <div class="row" style="margin-top:6px"><span class="hint" style="flex:1">Hair + beard vertex limit (max 64000)</span><input type="text" class="num" id="hVerts" value="64000" inputmode="numeric"></div>
+ </div>
+ <div id="log"></div>
+</div>
+<div id="right">
+ <div id="vh"><b>3D CHARACTER</b><span id="vname">(nothing loaded)</span><span class="sp"></span>
+  <button data-v="0">Front</button><button data-v="180">Back</button><button data-v="90">Side</button><button data-v="face">Head</button><button data-v="full">Fit</button></div>
+ <div class="vh" style="padding-top:0"><label class="ck" style="padding:0"><input type="checkbox" id="vTex" checked><span class="bx"></span><span>Textures</span></label>
+  <label class="ck" style="padding:0"><input type="checkbox" id="vAlpha" checked><span class="bx"></span><span>Hair alpha</span></label>
+  <label class="ck" style="padding:0"><input type="checkbox" id="vSpin"><span class="bx"></span><span>Spin</span></label><span class="sp"></span>
+  <button id="bMesh">Mesh list</button><button id="bOpen">Open .pac...</button></div>
+ <div id="tabs"></div>
+ <div id="vw"><div id="vc"><div id="empty">Port a mod (or open a .pac) to see it here.<br>Drag to turn · two fingers to move · pinch to zoom</div></div><div id="mv"><div class="t">MESH VISIBILITY</div><div id="ml"></div></div></div>
+ <div id="vf">Drag: orbit · Right drag / two fingers: pan · Wheel / pinch: zoom · Double-click: fit</div>
+</div>
+<footer><button id="port">PORT</button><div id="prog"><div id="bar"></div></div><span id="stat">Ready</span><button id="save">SAVE .PAC</button></footer>
+<div id="nav"><button id="nPort" class="on">PORT</button><button id="n3d">3D</button></div>
+</div>
+<input type="file" id="fileMod" multiple hidden><input type="file" id="filePac" hidden>
+<script>
+const $=id=>document.getElementById(id);let I={},sel={},pick=null;
+async function api(m,b){const r=await fetch('/api/'+m,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json()}
+async function upload(f,note){const r=await fetch('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',body:f});return (await r.json()).path}
+function log(t){const l=$('log');l.textContent+=t+'\n';l.scrollTop=l.scrollHeight}
+function stat(t){$('stat').textContent=t}
+let polling=false;
+async function wait(label){ // poll the running job until it ends
+  polling=true;let since=0;$('port').disabled=true;
+  for(;;){const s=await api('status',{since});since=s.n;s.log.forEach(log);$('bar').style.width=(s.progress*100)+'%';stat(label);
+    if(s.done){polling=false;$('port').disabled=false;stat(s.ok?'Done':'Failed');return s}await new Promise(r=>setTimeout(r,500))}}
+function chk(id,label,on,cb){return ''}
+function ckEl(on,text,onchange){const l=document.createElement('label');l.className='ck';const i=document.createElement('input');i.type='checkbox';i.checked=on;i.onchange=()=>onchange(i.checked);const b=document.createElement('span');b.className='bx';l.append(i,b);if(text){const s=document.createElement('span');s.textContent=text;l.append(s)}return l}
+function cell(on,cb){const l=ckEl(on,'',cb);l.style.padding='4px 2px';return l}
+const CHAR={head:'Head',body:'Body'};
+function render(){
+  const ms=I.meshes||[];const sep=$('oSep').checked;
+  ms.forEach(([k,role])=>{if(!sel[k])sel[k]={ring:1,ent:(role==='head'||role==='body'||role==='gear_shoes'||role==='gear_wrist')?1:0}});
+  const ch=$('chars');ch.innerHTML='';const pc=$('pieces');pc.innerHTML='';
+  const chars=ms.filter(m=>CHAR[m[1]]),gear=ms.filter(m=>!CHAR[m[1]]);
+  if(!ms.length)ch.innerHTML='<div class="hint">Choose a mod first.</div>';
+  chars.forEach(([k,r,t])=>ch.append(ckEl(!!sel[k].ring,(CHAR[r]+'  ('+t+' tris)'),v=>{sel[k].ring=v?1:0;sel[k].ent=v?1:0})));
+  if(ms.length){const ex=document.createElement('div');ex.className='hint';ex.style.marginTop='6px';ex.textContent='Eyes, eyelashes, mouth, teeth and hair follow the options below.';ch.append(ex)}
+  if(!gear.length){pc.innerHTML=ms.length?'<div class="hint">No attire pieces found in this mod.</div>':'';return}
+  const tb=document.createElement('table');tb.innerHTML='<tr><th>Piece</th><th class="hide-m">Type</th><th style="text-align:right">Tris</th><th>Ring</th>'+(sep?'<th>Entrance</th>':'')+'</tr>';
+  gear.forEach(([k,r,t])=>{const tr=document.createElement('tr');const n=document.createElement('td');n.className='n';n.textContent=k;n.title=k;const ty=document.createElement('td');ty.className='hide-m hint';ty.textContent=r.replace('gear_','');const tt=document.createElement('td');tt.className='t';tt.textContent=t;
+    const a=document.createElement('td');a.append(cell(!!sel[k].ring,v=>sel[k].ring=v?1:0));tr.append(n,ty,tt,a);
+    if(sep){const b=document.createElement('td');b.append(cell(!!sel[k].ent,v=>sel[k].ent=v?1:0));tr.append(b)}tb.append(tr)});
+  pc.append(tb)}
+function setAll(r,e){(I.meshes||[]).forEach(([k,role])=>{if(!CHAR[role])sel[k]={ring:r,ent:e}});render()}
+$('pAll').onclick=()=>setAll(1,1);$('pNone').onclick=()=>setAll(0,0);$('oSep').onchange=render;
+function applyInfo(){ $('base').value=I.platform==='android'?'Cody_Rhodes_25.pac  (bundled WWE 2K14 base)':(I.base||'');$('bBase').style.display=I.platform==='android'?'none':'';$('outRow').style.display=I.platform==='android'?'none':'';
+  $('mod').value=I.mod||'';$('att').innerHTML='';(I.attires||[]).forEach(a=>{const o=document.createElement('option');o.textContent=a;o.value=a;$('att').append(o)});$('attRow').style.display=(I.attires||[]).length>1?'flex':'none';
+  if(I.attire)$('att').value=I.attire;if(I.out_default&&!$('out').value)$('out').value=I.out_default;render()}
+async function refresh(){I=await api('info');applyInfo()}
+async function chooseMod(kind){
+  let paths=null;
+  if(window.Android&&Android.pick){Android.pick('mod');return}
+  if(I.platform!=='android'){const r=await api('pick',{kind});if(r.error!=='no_dialog')paths=r.paths}
+  if(paths===null){$('fileMod').value='';$('fileMod').click();return}
+  if(!paths.length)return;await loadMod(paths)}
+async function loadMod(paths){sel={};$('log').textContent='';const r=await api('set_mod',{paths});if(r.error)return stat(r.error);const s=await wait('Reading the mod ...');await refresh();if(!s.ok)stat('Could not read the mod')}
+$('bDir').onclick=()=>chooseMod('mod_dir');$('bZip').onclick=()=>chooseMod('mod_zip');
+$('fileMod').onchange=async e=>{const fs=[...e.target.files];if(!fs.length)return;$('log').textContent='';stat('Uploading ...');const ps=[];for(const f of fs){log('copying '+f.name+' ...');ps.push(await upload(f))}await loadMod(ps)};
+$('bBase').onclick=async()=>{const r=await api('pick',{kind:'pac'});if(r.paths&&r.paths[0]){await api('set_base',{path:r.paths[0]});refresh()}};
+$('bOut').onclick=async()=>{const r=await api('pick',{kind:'save',start:$('out').value});if(r.paths&&r.paths[0])$('out').value=r.paths[0]};
+$('att').onchange=async()=>{sel={};await api('set_attire',{attire:$('att').value});await wait('Reading the attire ...');await refresh()};
+$('bAdv').onclick=()=>{$('adv').classList.toggle('on');$('bAdv').textContent=$('adv').classList.contains('on')?'Advanced options ▾':'Advanced options ▸'};
+$('port').onclick=async()=>{
+  const ms=I.meshes||[],sep=$('oSep').checked;if(!ms.length)return stat('Choose a mod first');
+  const ring=ms.filter(m=>sel[m[0]].ring).map(m=>m[0]),ent=sep?ms.filter(m=>sel[m[0]].ent).map(m=>m[0]):[];
+  if(!ring.length&&!ent.length)return stat('Tick at least one piece');
+  $('save').style.display='none';$('log').textContent='';
+  const r=await api('port',{ring,entrance:ent,out:I.platform==='android'?'':$('out').value,options:{eyes:$('oEyes').checked,hair:$('oHair').checked,maxq:$('oMax').checked,fit:$('oFit').checked,keep:$('oKeep').checked,hair_fill:$('hFill').value,hair_verts:$('hVerts').value}});
+  if(r.error)return stat(r.error);
+  const s=await wait('Porting ...');await refresh();
+  if(s.ok&&s.result){stat('Done');showViews(I.views,s.result.out);offerSave(s.result.out);document.body.classList.add('v');setNav()}}
+function offerSave(path){const b=$('save');b.style.display='';b.onclick=()=>{const name=path.split(/[\\/]/).pop();if(window.Android&&Android.save)Android.save(path,name);else{const a=document.createElement('a');a.href='/download';a.download=name;a.click()}}
+  if(I.platform!=='android'){stat('Saved: '+path.split(/[\\/]/).pop());log('saved '+path);b.style.display='none'}}
+/* 3D */
+let views=[],cur=0;
+function showViews(v,path){views=v||[];cur=0;$('vname').textContent=path?'('+path.split(/[\\/]/).pop()+')':'';tabs();load()}
+function tabs(){const t=$('tabs');t.innerHTML='';if(views.length>1)views.forEach((v,i)=>{const b=document.createElement('button');b.textContent=v.label;b.className=i===cur?'on':'';b.onclick=()=>{cur=i;tabs();load()};t.append(b)})}
+function load(){const vc=$('vc');if(!views.length){return}vc.innerHTML='<iframe id="frame" allow="fullscreen"></iframe>';$('ml').innerHTML='';$('frame').src=views[cur].url}
+function post(m){const f=$('frame');if(f&&f.contentWindow)f.contentWindow.postMessage(m,'*')}
+addEventListener('message',e=>{const d=e.data||{};if(d.ek!=='meshes')return;const ml=$('ml');ml.innerHTML='';d.meshes.forEach((m,i)=>ml.append(ckEl(true,m.name,v=>post({ek:'vis',i,on:v}))));post({ek:'tex',on:$('vTex').checked});post({ek:'alpha',on:$('vAlpha').checked});post({ek:'spin',on:$('vSpin').checked})});
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{const a=b.dataset.v;post({ek:'view',a:isNaN(a)?a:+a})});
+$('vTex').onchange=()=>post({ek:'tex',on:$('vTex').checked});$('vAlpha').onchange=()=>post({ek:'alpha',on:$('vAlpha').checked});$('vSpin').onchange=()=>post({ek:'spin',on:$('vSpin').checked});
+$('bMesh').onclick=()=>{$('mv').classList.toggle('on')};
+async function openPac(p,name){$('log').textContent='';const r=await api('preview',{path:p});if(r.error)return stat(r.error);const s=await wait('Building the 3D view ...');if(s.ok){await refresh();showViews(s.result.views,name||p)}}
+$('bOpen').onclick=async()=>{if(window.Android&&Android.pick){Android.pick('pac');return}let r={error:'no_dialog'};if(I.platform!=='android')r=await api('pick',{kind:'pac'});if(r.error==='no_dialog'){$('filePac').value='';$('filePac').click();return}if(r.paths&&r.paths[0])openPac(r.paths[0])};
+$('filePac').onchange=async e=>{const f=e.target.files[0];if(!f)return;stat('Uploading ...');openPac(await upload(f),f.name)};
+window.onNativePick=(kind,paths)=>{if(!paths.length)return;if(kind==='mod')loadMod(paths);else openPac(paths[0])};window.nativeStat=t=>stat(t);
+function setNav(){const v=document.body.classList.contains('v');$('nPort').className=v?'':'on';$('n3d').className=v?'on':''}
+$('nPort').onclick=()=>{document.body.classList.remove('v');setNav()};$('n3d').onclick=()=>{document.body.classList.add('v');setNav()};
+refresh();
+</script></body></html>

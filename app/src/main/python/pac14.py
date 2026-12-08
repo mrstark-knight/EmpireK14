@@ -36,29 +36,38 @@ def read_pac(d):
     secs=[read_section(d,P) for P in find_sections(d)]
     return secs
 
-def write_pac(orig, secs):
-    out=bytearray(orig[:0x4000]); emd=[]
+DEFAULT_IDS = [b'00026102', b'00026104', b'00026106', b'00026108']       # EMD ids of attire 1, 2 ... (as in packs that carry a ring + an entrance attire)
+
+
+def write_pac(orig, secs, ids=None):
+    """secs: PACH sections to write (1 = single attire, 2 = ring attire + entrance attire in one .pac)"""
+    n = len(secs); out = bytearray(orig[:0x4000]); emd = []
+    old_n = max(1, struct.unpack_from('<H', orig, 0x804)[0] // 4)
+    if ids is None:
+        ids = [bytes(orig[0x80c + 0x10 * k:0x814 + 0x10 * k]) if k < old_n else DEFAULT_IDS[min(k, 3)] for k in range(n)]
     for s in secs:
-        blobs=[(m['blob'] if m.get('blob') is not None and m['data']==m.get('orig') else bpe_encode(m['data'])) for m in s['mem']]
-        offs=[]; off=0
+        blobs = [(m['blob'] if m.get('blob') is not None and m['data'] == m.get('orig') else bpe_encode(m['data'])) for m in s['mem']]
+        offs = []; off = 0
         for b in blobs:
-            offs.append(off); off+=len(b)
-            while off%4: off+=1
-        hdr=bytearray(s['hdr'])
-        struct.pack_into('<I',hdr,0x10,len(blobs[0]))
-        for k,m in enumerate(s['mem'][1:],1):
-            struct.pack_into('<III',hdr,0x14+12*(k-1),m['id'],offs[k],len(blobs[k]))
-        start=len(out); assert start%0x800==0
-        out+=hdr
-        body=bytearray()
-        for k,b in enumerate(blobs):
-            body+=b'\0'*(offs[k]-len(body)); body+=b
-        out+=body; emd.append((start,len(out))); out+=b'\0'*((-len(out))%0x800)
-        emd[-1]=(start,emd[-1][1],len(out))
-    for i,(st,used,full) in enumerate(emd):
-        v=(full-st)//256 if i<len(emd)-1 else -(-(used-st)//256)
-        struct.pack_into('<I',out,0x818+0x10*i,v)
-    tail=orig.rfind(b'EOP5'); payload=len(out)-0x4000
-    out+=orig[tail:]
-    struct.pack_into('<I',out,8,payload)
+            offs.append(off); off += len(b)
+            while off % 4: off += 1
+        hdr = bytearray(s['hdr'])
+        struct.pack_into('<I', hdr, 0x10, len(blobs[0]))
+        for k, m in enumerate(s['mem'][1:], 1):
+            struct.pack_into('<III', hdr, 0x14 + 12 * (k - 1), m['id'], offs[k], len(blobs[k]))
+        start = len(out); assert start % 0x800 == 0
+        out += hdr
+        body = bytearray()
+        for k, b in enumerate(blobs):
+            body += b'\0' * (offs[k] - len(body)); body += b
+        out += body; emd.append((start, len(out))); out += b'\0' * ((-len(out)) % 0x800)
+    # EPK8 header + EMD table: one record per section  (id8, start / 0x800 from the first PACH, used size / 256)
+    struct.pack_into('<I', out, 4, 12 + 16 * n); struct.pack_into('<H', out, 0x804, 4 * n)
+    out[0x80c:0x80c + 16 * n + 16] = b'\0' * (16 * n + 16)
+    for i, (st, used) in enumerate(emd):
+        b0 = 0x80c + 0x10 * i
+        out[b0:b0 + 8] = ids[i]; struct.pack_into('<I', out, b0 + 8, (st - 0x4000) // 0x800); struct.pack_into('<I', out, b0 + 12, -(-(used - st) // 256))
+    tail = orig.rfind(b'EOP5'); payload = len(out) - 0x4000
+    out += orig[tail:]
+    struct.pack_into('<I', out, 8, payload)
     return bytes(out)
