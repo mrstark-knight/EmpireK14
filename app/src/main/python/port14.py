@@ -416,8 +416,9 @@ def _k19_colour(sm, G, size, log=print):
         cf = engine.find_texture(sm, engine.COLOR_KINDS)
         if not cf: return None
         from scipy.ndimage import distance_transform_edt
-        ci = np.asarray(TX.decode(open(cf, 'rb').read()).convert('RGB'))
-        g = np.asarray(G.resize((ci.shape[1], ci.shape[0]), Image.BILINEAR)) > 40
+        ci_im = TX.decode(open(cf, 'rb').read()).convert('RGB'); wk = (min(ci_im.width, 512), min(ci_im.height, 512))      # (worked at <= 512 px: small and fast on a phone)
+        ci = np.asarray(ci_im.resize(wk, Image.BOX)); del ci_im
+        g = np.asarray(G.resize(wk, Image.BILINEAR)) > 40
         if g.any() and not g.all():
             idx = distance_transform_edt(~g, return_indices=True, return_distances=False); ci = ci[idx[0], idx[1]]
         log('  %s: colour taken from the pack texture %s' % (sm.key, os.path.basename(cf)))
@@ -452,8 +453,14 @@ def hair_tile_image(sm, size, rgb, log=print):
     root = np.asarray(R.resize(size, Image.BOX)).astype(float) / 255
     sh = np.clip(0.55 * root + 1.6 * streak, 0, 1.4)
     baked = None
-    try: baked = bake_vertex_color(sm, size)
-    except Exception as e: log('  %s: vertex colour bake failed (%s), using the flat hair colour' % (sm.key, e))
+    try:
+        import src19
+        k19 = src19.is_2k19_folder(os.path.dirname(os.path.dirname(sm.path)))
+    except Exception: k19 = False
+    if k19: log('  %s: 2K19 pack - no vertex colour, flat colour from the pack texture' % sm.key)
+    else:
+        try: baked = bake_vertex_color(sm, size)
+        except Exception as e: log('  %s: vertex colour bake failed (%s), using the flat hair colour' % (sm.key, e))
     if baked is not None and baked.mean() > 12:
         base = baked.astype(float); log('  %s: hair colour baked from the mesh vertex paint (mean %d %d %d)' % (sm.key, *base.reshape(-1, 3).mean(0)))
         col = np.clip(base, 0, 255).astype(np.uint8)                                            # the mesh's own vertex colour, only a faint strand streak on top
